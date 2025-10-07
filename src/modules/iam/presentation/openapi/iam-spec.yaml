@@ -1,0 +1,621 @@
+openapi: 3.0.3
+info:
+  title: REST API Starter - IAM Module
+  description: |
+    Identity and Access Management (IAM) API providing JWT-based authentication.
+
+    **Features:**
+    - User registration with email/password
+    - JWT authentication (access + refresh tokens)
+    - Protected resource access
+    - Token refresh with rotation
+    - Logout with token revocation
+
+    **REST Level 3 (HATEOAS):** All responses include hypermedia links for discoverable actions.
+
+    **Architecture:** Domain-Driven Design with CQRS pattern, modular facade-based architecture.
+  version: 1.0.0
+  contact:
+    name: API Support
+    email: support@example.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: http://localhost:3000
+    description: Local development server
+  - url: https://api.example.com
+    description: Production server
+
+tags:
+  - name: Registration
+    description: User account creation
+  - name: Authentication
+    description: Login, token refresh, and logout
+  - name: Users
+    description: User profile management
+
+paths:
+  /v1/users/register:
+    post:
+      tags:
+        - Registration
+      summary: Register a new user account
+      description: |
+        Creates a new user account with email and password credentials.
+        Password is hashed with bcrypt (cost factor 10) before storage.
+        Emits `UserRegistered` domain event.
+      operationId: registerUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            examples:
+              validRegistration:
+                summary: Valid registration request
+                value:
+                  email: user@example.com
+                  password: SecurePass123!
+      responses:
+        '201':
+          description: User successfully registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              examples:
+                registered:
+                  summary: Successful registration
+                  value:
+                    userId: 018c3f1e-1234-7890-abcd-ef1234567890
+                    email: user@example.com
+                    createdAt: '2025-10-07T12:34:56Z'
+                    _links:
+                      self:
+                        href: /v1/users/018c3f1e-1234-7890-abcd-ef1234567890
+                      login:
+                        href: /v1/auth/login
+                        method: POST
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /v1/auth/login:
+    post:
+      tags:
+        - Authentication
+      summary: Authenticate and receive JWT tokens
+      description: |
+        Authenticates user with email and password credentials.
+        Returns JWT access token (15-minute expiration) and refresh token (7-day expiration).
+        Updates user's `lastLoginAt` timestamp.
+        Emits `UserLoggedIn` domain event.
+      operationId: loginUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              validLogin:
+                summary: Valid login request
+                value:
+                  email: user@example.com
+                  password: SecurePass123!
+      responses:
+        '200':
+          description: Successfully authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              examples:
+                authenticated:
+                  summary: Successful authentication
+                  value:
+                    accessToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    expiresIn: 900
+                    tokenType: Bearer
+                    _links:
+                      self:
+                        href: /v1/auth/login
+                      profile:
+                        href: /v1/users/me
+                      refresh:
+                        href: /v1/auth/refresh
+                        method: POST
+                      logout:
+                        href: /v1/auth/logout
+                        method: POST
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '429':
+          $ref: '#/components/responses/RateLimitError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /v1/auth/refresh:
+    post:
+      tags:
+        - Authentication
+      summary: Refresh access token
+      description: |
+        Exchanges a valid refresh token for a new access token.
+        Implements refresh token rotation: issues new refresh token and revokes old one.
+        Emits `TokenRefreshed` domain event.
+      operationId: refreshToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            examples:
+              validRefresh:
+                summary: Valid refresh request
+                value:
+                  refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+      responses:
+        '200':
+          description: Token successfully refreshed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              examples:
+                refreshed:
+                  summary: Successful token refresh
+                  value:
+                    accessToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    expiresIn: 900
+                    tokenType: Bearer
+                    _links:
+                      self:
+                        href: /v1/auth/refresh
+                      profile:
+                        href: /v1/users/me
+                      logout:
+                        href: /v1/auth/logout
+                        method: POST
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /v1/auth/logout:
+    post:
+      tags:
+        - Authentication
+      summary: Logout and revoke tokens
+      description: |
+        Revokes the current access token and all refresh tokens for the authenticated user.
+        Access token JTI is added to revocation list until natural expiration.
+        Emits `UserLoggedOut` domain event.
+      operationId: logoutUser
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Successfully logged out (no content)
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /v1/users/me:
+    get:
+      tags:
+        - Users
+      summary: Get authenticated user profile
+      description: |
+        Returns the profile information for the currently authenticated user.
+        Requires valid JWT access token in Authorization header.
+      operationId: getUserProfile
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: User profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              examples:
+                profile:
+                  summary: User profile
+                  value:
+                    userId: 018c3f1e-1234-7890-abcd-ef1234567890
+                    email: user@example.com
+                    createdAt: '2025-10-07T12:34:56Z'
+                    lastLoginAt: '2025-10-07T14:20:30Z'
+                    _links:
+                      self:
+                        href: /v1/users/me
+                      logout:
+                        href: /v1/auth/logout
+                        method: POST
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Health check endpoint
+      description: |
+        Kubernetes liveness probe endpoint.
+        Returns 200 if server is running (does not check dependencies).
+      operationId: healthCheck
+      responses:
+        '200':
+          description: Server is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: '2025-10-07T12:34:56Z'
+
+  /ready:
+    get:
+      tags:
+        - Health
+      summary: Readiness check endpoint
+      description: |
+        Kubernetes readiness probe endpoint.
+        Returns 200 if server can accept traffic (database connected, etc.).
+      operationId: readinessCheck
+      responses:
+        '200':
+          description: Server is ready to accept traffic
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ready
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: '2025-10-07T12:34:56Z'
+                  checks:
+                    type: object
+                    properties:
+                      database:
+                        type: string
+                        example: connected
+        '503':
+          description: Server not ready (database unavailable, etc.)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT access token obtained from `/v1/auth/login` or `/v1/auth/refresh`.
+        Include in Authorization header: `Authorization: Bearer <token>`
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: User's email address (RFC 5322 format)
+          example: user@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: |
+            Password meeting complexity requirements:
+            - Minimum 8 characters
+            - At least one uppercase letter
+            - At least one lowercase letter
+            - At least one digit
+            - At least one special character
+          example: SecurePass123!
+
+    LoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          description: User's email address
+          example: user@example.com
+        password:
+          type: string
+          format: password
+          description: User's password
+          example: SecurePass123!
+
+    RefreshRequest:
+      type: object
+      required:
+        - refreshToken
+      properties:
+        refreshToken:
+          type: string
+          description: Refresh token obtained from login or previous refresh
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+
+    LoginResponse:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - expiresIn
+        - tokenType
+        - _links
+      properties:
+        accessToken:
+          type: string
+          description: JWT access token (15-minute expiration)
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        refreshToken:
+          type: string
+          description: Refresh token (7-day expiration)
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        expiresIn:
+          type: integer
+          description: Access token expiration in seconds (900 = 15 minutes)
+          example: 900
+        tokenType:
+          type: string
+          description: Token type (always "Bearer")
+          example: Bearer
+        _links:
+          $ref: '#/components/schemas/HateoasLinks'
+
+    UserResponse:
+      type: object
+      required:
+        - userId
+        - email
+        - createdAt
+        - _links
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: Unique user identifier (UUID v7)
+          example: 018c3f1e-1234-7890-abcd-ef1234567890
+        email:
+          type: string
+          format: email
+          description: User's email address
+          example: user@example.com
+        createdAt:
+          type: string
+          format: date-time
+          description: Account creation timestamp (ISO 8601)
+          example: '2025-10-07T12:34:56Z'
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Last successful login timestamp (null if never logged in)
+          example: '2025-10-07T14:20:30Z'
+        _links:
+          $ref: '#/components/schemas/HateoasLinks'
+
+    HateoasLinks:
+      type: object
+      description: |
+        Hypermedia links (HATEOAS - REST Level 3).
+        Links represent available actions based on current resource state.
+      additionalProperties:
+        type: object
+        properties:
+          href:
+            type: string
+            description: URI of the related resource or action
+          method:
+            type: string
+            description: HTTP method for the action (GET if not specified)
+            enum: [GET, POST, PUT, PATCH, DELETE]
+      example:
+        self:
+          href: /v1/users/me
+        logout:
+          href: /v1/auth/logout
+          method: POST
+
+    ProblemDetails:
+      type: object
+      description: RFC 7807 Problem Details format for HTTP errors
+      required:
+        - type
+        - title
+        - status
+        - detail
+      properties:
+        type:
+          type: string
+          format: uri
+          description: URI identifying the problem type
+          example: https://api.example.com/errors/validation-error
+        title:
+          type: string
+          description: Short, human-readable summary of the problem
+          example: Validation Error
+        status:
+          type: integer
+          description: HTTP status code
+          example: 400
+        detail:
+          type: string
+          description: Human-readable explanation specific to this occurrence
+          example: One or more fields failed validation
+        instance:
+          type: string
+          format: uri
+          description: URI identifying the specific occurrence of the problem
+          example: /v1/users/register
+        errors:
+          type: array
+          description: Field-level validation errors (for 400 Bad Request)
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+                example: email
+              message:
+                type: string
+                example: Invalid email format
+
+  responses:
+    ValidationError:
+      description: Validation error (400 Bad Request)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          examples:
+            invalidEmail:
+              summary: Invalid email format
+              value:
+                type: https://api.example.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: One or more fields failed validation
+                instance: /v1/users/register
+                errors:
+                  - field: email
+                    message: Invalid email format
+            weakPassword:
+              summary: Weak password
+              value:
+                type: https://api.example.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: Password does not meet complexity requirements
+                instance: /v1/users/register
+                errors:
+                  - field: password
+                    message: Password must contain at least one uppercase letter
+
+    UnauthorizedError:
+      description: Unauthorized (401)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          examples:
+            invalidCredentials:
+              summary: Invalid credentials
+              value:
+                type: https://api.example.com/errors/unauthorized
+                title: Unauthorized
+                status: 401
+                detail: Invalid email or password
+                instance: /v1/auth/login
+            expiredToken:
+              summary: Expired token
+              value:
+                type: https://api.example.com/errors/token-expired
+                title: Token Expired
+                status: 401
+                detail: JWT token has expired
+                instance: /v1/users/me
+            revokedToken:
+              summary: Revoked token
+              value:
+                type: https://api.example.com/errors/token-revoked
+                title: Token Revoked
+                status: 401
+                detail: Token has been revoked (user logged out)
+                instance: /v1/users/me
+
+    ConflictError:
+      description: Conflict (409)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          examples:
+            duplicateEmail:
+              summary: Duplicate email
+              value:
+                type: https://api.example.com/errors/conflict
+                title: Conflict
+                status: 409
+                detail: An account with this email already exists
+                instance: /v1/users/register
+
+    RateLimitError:
+      description: Too Many Requests (429)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          examples:
+            tooManyAttempts:
+              summary: Too many login attempts
+              value:
+                type: https://api.example.com/errors/rate-limit-exceeded
+                title: Rate Limit Exceeded
+                status: 429
+                detail: Too many login attempts. Please try again in 15 minutes.
+                instance: /v1/auth/login
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds until rate limit resets
+          example: 900
+
+    InternalServerError:
+      description: Internal Server Error (500)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          examples:
+            serverError:
+              summary: Unexpected server error
+              value:
+                type: https://api.example.com/errors/internal-error
+                title: Internal Server Error
+                status: 500
+                detail: An unexpected error occurred. Please try again later.
+                instance: /v1/users/register

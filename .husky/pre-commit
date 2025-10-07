@@ -1,0 +1,13 @@
+#!/bin/sh
+. "$(dirname "$0")/_/husky.sh"
+
+# Run linting
+echo "🔍 Running ESLint..."
+npm run lint
+
+# Run format check
+echo "🎨 Checking code formatting..."
+npm run format:check
+
+# If all checks pass, allow commit
+echo "✅ Pre-commit checks passed!"
